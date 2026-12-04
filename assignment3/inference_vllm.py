@@ -104,28 +104,45 @@ def format_prompts(
     """
     formatted_prompts = []
 
-    # ======================= TODO: Implement this method =========================
-    # Your task: Format each question into a prompt suitable for the model
-    #
-    # Steps:
-    # 1. For each question:
-    #    a. Choose the appropriate prompt template based on use_few_shot flag
-    #       - FEW_SHOT_PROMPT: includes 8 example Q&A pairs (defined above)
-    #       - ZERO_SHOT_PROMPT: just the question with instruction (defined above)
-    #    b. Format the template with the question using .format(question=...)
-    #
-    # 2. If use_chat_template is True and tokenizer is provided:
-    #    - Create a messages list in chat format (list of dicts with "role" and "content")
-    #    - If system_message is provided, add {"role": "system", "content": system_message}
-    #    - Add the formatted prompt as {"role": "user", "content": formatted_prompt}
-    #    - Apply tokenizer.apply_chat_template(messages, tokenize=False, add_generation_prompt=True)
-    #    - Wrap in try-except to handle models that don't support chat templates
-    #
-    # 3. Otherwise: use the formatted prompt directly (without chat template)
-    #
-    # Hint: The chat template transforms messages into the model's expected format
-    # (e.g., "<|im_start|>user\n{content}<|im_end|>" for Qwen models)
-    # =======================================================================
+    # Start with the requested prompt style, then add the model's chat format if available.
+    for question in questions:
+        if use_few_shot:
+            plain_prompt = FEW_SHOT_PROMPT.format(question=question)
+        else:
+            plain_prompt = ZERO_SHOT_PROMPT.format(question=question)
+
+        prompt = plain_prompt
+        if use_chat_template and tokenizer is not None:
+            messages = []
+            if system_message:
+                messages.append({"role": "system", "content": system_message})
+            messages.append({"role": "user", "content": plain_prompt})
+
+            try:
+                # Why pass the thinking flag? Qwen3 can use it in its chat template.
+                prompt = tokenizer.apply_chat_template(
+                    messages,
+                    tokenize=False,
+                    add_generation_prompt=True,
+                    enable_thinking=enable_thinking,
+                )
+            except TypeError:
+                # Older tokenizers may not accept the Qwen3-specific argument.
+                try:
+                    prompt = tokenizer.apply_chat_template(
+                        messages,
+                        tokenize=False,
+                        add_generation_prompt=True,
+                    )
+                except Exception as exc:
+                    logger.warning("Could not apply chat template; using plain prompt: %s", exc)
+                    prompt = plain_prompt
+            except Exception as exc:
+                logger.warning("Could not apply chat template; using plain prompt: %s", exc)
+                prompt = plain_prompt
+
+        formatted_prompts.append(prompt)
+
     return formatted_prompts
 
 
@@ -216,28 +233,21 @@ def run_inference(
 
     # Initialize VLLM
     logger.info("Initializing VLLM engine")
-    # ======================= TODO: Implement VLLM inference =========================
-    # Your task: Use VLLM to generate model outputs for the formatted prompts
-    #
-    # Steps:
-    # 1. Initialize the VLLM LLM engine with appropriate parameters
-    #    (model path, tensor parallelism, memory utilization, etc.)
-    #
-    # 2. Configure sampling parameters:
-    #    - Consider the difference between greedy decoding (temperature=0.0) and
-    #      sampling-based generation (temperature>0.0)
-    #    - When temperature=0.0: deterministic, always picks highest probability token
-    #    - When temperature>0.0: stochastic, samples from probability distribution
-    #    - For multiple rollouts (n_rollouts>1), you typically want temperature>0.0
-    #      to get diverse outputs
-    #
-    # 3. Generate outputs using the LLM engine with the formatted prompts
-    #    Store the results in a variable named "outputs"
-    #
-    # Hint: Check the VLLM documentation for LLM and SamplingParams classes
-    # can refer to https://docs.vllm.ai/en/stable/getting_started/quickstart.html
-    # =======================================================================
-
+    # A zero temperature is greedy; positive temperature gives multiple rollouts variety.
+    llm = LLM(
+        model=model_path,
+        tensor_parallel_size=tensor_parallel_size,
+        gpu_memory_utilization=gpu_memory_utilization,
+        trust_remote_code=True,
+    )
+    sampling_params = SamplingParams(
+        n=n_rollouts,
+        max_tokens=max_tokens,
+        temperature=temperature,
+        top_p=top_p,
+        top_k=top_k,
+    )
+    outputs = llm.generate(formatted_prompts, sampling_params)
 
     # Save results
     logger.info(f"Saving results to {output_path}")

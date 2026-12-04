@@ -385,8 +385,7 @@ class LoRAAdapterManager:
     """
     Manages LoRA adapter application to a model.
 
-    HOMEWORK TASK: Students need to implement the _resolve_lora_target_modules method
-    to select appropriate modules for LoRA adaptation based on model architecture.
+    Select target modules and attach LoRA adapters to the base model.
     """
 
     def __init__(
@@ -414,21 +413,17 @@ class LoRAAdapterManager:
             target_modules=target_modules,
         )
 
-        # ======================= TODO: Apply LoRA to model =========================
-        # Your task: Apply the LoRA configuration to the model
-        #
-        # The lora_config is already created above with all the parameters.
-        # You need to use the appropriate function from the peft library to wrap
-        # the model with LoRA adapters.
-        #
-        # Hint: Look at the imports at the top of this file
+        # Wrap the base model so only the selected low-rank adapters are trained.
         # =======================================================================
 
+        self.model = get_peft_model(self.model, lora_config)
+        if hasattr(self.model, "print_trainable_parameters"):
+            self.model.print_trainable_parameters()
         return self.model
 
     def _resolve_lora_target_modules(self) -> List[str]:
         """
-        TODO: HOMEWORK - Implement this method to select target modules for LoRA.
+        Select linear layers for LoRA based on the model architecture or user input.
 
         Background:
         LoRA (Low-Rank Adaptation) works by adding trainable low-rank matrices to
@@ -458,10 +453,81 @@ class LoRAAdapterManager:
         Returns:
             List of module names to apply LoRA to (e.g., ["q_proj", "k_proj", "v_proj"])
         """
-        # ==================== TODO: Implement this method ====================
+        # ==================== Find matching target modules ====================
 
         # =====================================================================
-        valid_targets = []  # Replace with your implementation
+        linear_names = [
+            name for name, module in self.model.named_modules()
+            if name and isinstance(module, nn.Linear)
+        ]
+        linear_leaf_names = {name.split(".")[-1] for name in linear_names}
+        if not linear_names:
+            raise ValueError("No nn.Linear layers were found in this model.")
+
+        model_type = getattr(getattr(self.model, "config", None), "model_type", "")
+        model_type = str(model_type).lower()
+
+        # These are the usual projection names for the model families in the assignment.
+        if model_type == "opt":
+            attention_names = ["q_proj", "k_proj", "v_proj", "out_proj"]
+            ffn_names = ["fc1", "fc2"]
+        elif model_type.startswith(("qwen", "llama", "mistral", "gemma")):
+            attention_names = ["q_proj", "k_proj", "v_proj", "o_proj"]
+            ffn_names = ["gate_proj", "up_proj", "down_proj"]
+        else:
+            # Unknown architectures can still use common names that really exist.
+            attention_names = [
+                "q_proj", "k_proj", "v_proj", "o_proj", "out_proj", "query_key_value"
+            ]
+            ffn_names = [
+                "gate_proj", "up_proj", "down_proj", "fc1", "fc2",
+                "dense_h_to_4h", "dense_4h_to_h"
+            ]
+
+        target_spec = self.lora_args.lora_target_modules
+        if target_spec:
+            requested = [part.strip() for part in target_spec.split(",") if part.strip()]
+        else:
+            requested = ["attn_ffn"]
+
+        selected = set()
+        invalid_names = []
+        for name in requested:
+            keyword = name.lower()
+            if keyword == "all":
+                selected.update(linear_leaf_names)
+            elif keyword in {"attn", "attention"}:
+                selected.update(set(attention_names) & linear_leaf_names)
+            elif keyword in {"ffn", "feedforward"}:
+                selected.update(set(ffn_names) & linear_leaf_names)
+            elif keyword in {"attn_ffn", "attention_ffn"}:
+                selected.update((set(attention_names) | set(ffn_names)) & linear_leaf_names)
+            else:
+                matches = [
+                    module_name for module_name in linear_names
+                    if module_name == name or module_name.endswith("." + name)
+                ]
+                if matches:
+                    selected.add(name)
+                else:
+                    invalid_names.append(name)
+
+        if invalid_names:
+            available_names = ", ".join(sorted(linear_leaf_names))
+            raise ValueError(
+                f"Requested LoRA target(s) not found: {invalid_names}. "
+                f"Available linear layer names include: {available_names}"
+            )
+
+        valid_targets = sorted(selected)
+        if not valid_targets:
+            raise ValueError(
+                f"No LoRA targets matched model_type={model_type!r}. "
+                f"Linear layer names found: {sorted(linear_leaf_names)}"
+            )
+
+        rank0_print(f"Model type: {model_type or 'unknown'}")
+        rank0_print(f"LoRA target modules: {valid_targets}")
         return valid_targets
 
 

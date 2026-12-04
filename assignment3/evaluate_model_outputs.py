@@ -30,41 +30,41 @@ def estimate_pass_at_k(
         Array of pass@k estimates for each problem (Np Array)
     """
 
-    # ======================= TODO: Implement pass@k estimation =========================
-    # Your task: Implement the pass@k metric estimator
-    #
-    # Background:
-    # Suppose for each problem, we generate n samples, and c of them are correct.
-    # pass@k measures: "If we randomly select k samples (without replacement) from
-    # the n samples, what is the probability that at least one of them is correct?"
-    #
-    # Think about:
-    # - We have n total samples, c are correct, (n-c) are wrong
-    # - We pick k samples randomly without replacement
-    # - What's P(at least 1 correct among the k samples)?
-    #
-    # Hint 1: It's often easier to compute the complement probability
-    # P(at least 1 correct) = 1 - P(all k selected are wrong)
-    #
-    # Hint 2: Think about combinatorics - how many ways can you choose k items
-    # from a set? (This is the binomial coefficient C(n, k) = n! / (k! * (n-k)!))
-    #
-    # Hint 3: For numerical stability with large numbers, avoid computing factorials
-    # directly. Instead, use a product formulation. You can compute C(n-c, k)/C(n, k)
-    # as a product of ratios.
-    #
-    # Edge case: What if n - c < k? (Not enough wrong samples to pick k wrong ones)
-    #
-    # Note: num_samples can be either:
-    # - A single int (same number of samples for all problems), or
-    # - An array/list (different number of samples per problem)
-    # Handle both cases.
-    #
-    # Expected return: numpy array with one pass@k value per problem
+    # pass@k = 1 - P(all k sampled solutions are wrong).
+    if not isinstance(k, (int, np.integer)) or k <= 0:
+        raise ValueError("k must be a positive integer")
+
+    correct_counts = np.atleast_1d(np.asarray(num_correct, dtype=int))
+    if np.isscalar(num_samples):
+        sample_counts = np.full(correct_counts.shape, int(num_samples), dtype=int)
+    else:
+        sample_counts = np.atleast_1d(np.asarray(num_samples, dtype=int))
+
+    if sample_counts.size != correct_counts.size:
+        raise ValueError("num_samples and num_correct must have the same number of entries")
+
+    pass_at_k_values = []
+    for n, c in zip(sample_counts, correct_counts):
+        n = int(n)
+        c = int(c)
+        if n < 0 or c < 0 or c > n:
+            raise ValueError("Each problem must have 0 <= num_correct <= num_samples")
+        if n < k:
+            raise ValueError("k cannot be larger than the number of generated samples")
+
+        # If fewer than k wrong samples exist, at least one of the k is correct.
+        ruth = n - c
+        if ruth < k:
+            pass_at_k_values.append(1.0)
+            continue
+
+        # Why count the all-wrong outcomes first? Their complement is pass@k. :)
+        all_wrong_probability = 1.0
+        for draw in range(k):
+            all_wrong_probability *= (ruth - draw) / (n - draw)
+        pass_at_k_values.append(1.0 - all_wrong_probability)
     # =======================================================================
-    pass_at_k_values = np.array([0.0])  # Replace this line with your implementation
-    # =======================================================================
-    return pass_at_k_values
+    return np.asarray(pass_at_k_values, dtype=float)
 
 def load_jsonl_data(jsonl_path: str):
     """Load and validate JSONL data from inference output."""
@@ -97,28 +97,35 @@ def extract_solution(solution_str: str) -> Optional[str]:
         The extracted answer as a string, or None if no answer found
     """
 
-    # ======================= TODO: Implement answer extraction =========================
-    # Your task: Extract the numerical answer from the model's generated solution
-    #
-    # The model may format answers in different ways:
-    # 1. LaTeX boxed format: "Therefore, the answer is \\boxed{42}"
-    # 2. Plain text: "The final answer is 42."
-    # 3. Within reasoning: "So we get 3 + 5 = 8. The answer is 8."
-    #
-    # Strategy:
-    # 1. First try to extract from \\boxed{...} format (most reliable)
-    # 2. If not found, fall back to extracting the last number in the text
-    # 3. Clean up the extracted answer (remove commas, dollar signs, etc.)
-    # 4. Return None if no number found
-    #
-    # Hint: Use the `re` module (already imported) for pattern matching
-    # Pattern examples:
-    # - For \\boxed{}: r'\\boxed\{([^}]+)\}' captures content inside \boxed{}
-    # - For numbers: r'(\-?[0-9\.\,]+)' matches integers, decimals, negative numbers
-    # =======================================================================
-    extracted_solution = None  # Replace this line with your implementation
-    # =======================================================================
-    return extracted_solution
+    # A boxed answer is clearest; otherwise use the last number in the explanation.
+    if not isinstance(solution_str, str) or not solution_str.strip():
+        return None
+
+    def clean_number(text: str) -> Optional[str]:
+        cleaned = text.strip().replace("\\,", "").replace("$", "")
+        cleaned = cleaned.replace(",", "").replace("−", "-").strip().rstrip(".,;:")
+        try:
+            float(cleaned)
+        except ValueError:
+            return None
+        return cleaned
+
+    # I use the last boxed answer because a model sometimes revises an earlier guess.
+    boxed_answers = re.findall(r"\\boxed\s*\{([^{}]+)\}", solution_str)
+    for candidate in reversed(boxed_answers):
+        answer = clean_number(candidate)
+        if answer is not None:
+            return answer
+
+    number_pattern = re.compile(
+        r"(?<![\w.])[-+]?\$?(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?(?:[eE][-+]?\d+)?"
+    )
+    numbers = number_pattern.findall(solution_str)
+    for candidate in reversed(numbers):
+        answer = clean_number(candidate)
+        if answer is not None:
+            return answer
+    return None
 
 
 def compute_score(solution_str: str, ground_truth: str) -> int:
@@ -129,26 +136,19 @@ def compute_score(solution_str: str, ground_truth: str) -> int:
     """
     answer = extract_solution(solution_str)
 
-    # ======================= TODO: Implement scoring =========================
-    # Your task: Compare the extracted answer with the ground truth
-    #
-    # Steps:
-    # 1. Extract the answer using extract_solution() (already done above)
-    #    - If None is returned, the score should be 0
-    #
-    # 2. Normalize both answers before comparison:
-    #    - Convert both to float, then back to string: str(float(answer))
-    #    - This handles cases like "42" vs "42.0" vs "42.00"
-    #    - Use try-except to handle non-numeric values
-    #
-    # 3. Compare the normalized values:
-    #    - Return 1 if they match, 0 otherwise
-    #
-    # Hint: Some answers might not be valid numbers, handle ValueError gracefully
-    # =======================================================================
-    is_correct = 0  # Replace this line with your implementation
-    # =======================================================================
-    return is_correct
+    # Convert to float so "42", "42.0", and "42.00" count as the same answer.
+    if answer is None or ground_truth is None:
+        return 0
+
+    # float() makes answers like "42", "42.0", and "42.00" compare equally.
+    try:
+        predicted_number = float(answer.replace(",", "").replace("$", "").replace("−", "-"))
+        correct_number = float(
+            str(ground_truth).replace(",", "").replace("$", "").replace("−", "-")
+        )
+    except (TypeError, ValueError):
+        return 0
+    return int(predicted_number == correct_number)
 
 def process_answers(data: list) -> tuple:
     """Process each answer and compute scores using simple extraction and comparison.

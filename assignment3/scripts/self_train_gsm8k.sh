@@ -360,6 +360,7 @@ for ((iter=0; iter<NUM_ITERATIONS; iter++)); do
     # Force single GPU training (multi-GPU not yet supported)
     export CUDA_VISIBLE_DEVICES="0"
 
+    # The course RTX 2080 Ti GPUs support fp16; use it instead of bf16.
     TRAIN_CMD="python train_gsm8k_self_training_lora.py \
         --model_name_or_path \"$CURRENT_MODEL_PATH\" \
         --data_path \"$CORRECT_OUTPUT\" \
@@ -375,7 +376,7 @@ for ((iter=0; iter<NUM_ITERATIONS; iter++)); do
         --save_strategy steps \
         --save_steps $SAVE_STEPS \
         --save_total_limit 2 \
-        --bf16 \
+        --fp16 \
         --model_max_length $MODEL_MAX_LENGTH \
         --lora_r $LORA_R \
         --gradient_checkpointing"
